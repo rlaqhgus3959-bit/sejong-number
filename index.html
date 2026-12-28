@@ -5908,6 +5908,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         managedShelterData = getAllShelterData();
         renderManpower();
         refreshAll();
+        attachForestRegionsRealtime();
         startWeatherAutoRefresh();
         syncRealtimeSubscriptions();
         document.addEventListener('visibilitychange', syncRealtimeSubscriptions);
@@ -7417,15 +7418,14 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
 
     let forestRefreshInProgress = false;
 
-    // --- 읍면동별 산불위험지수: GitHub 자동수집 자료 ---
-    // .github/workflows/forest-data.yml이 매시간 산림청 값을 받아 data 브랜치에 저장한 파일입니다.
-    const FOREST_REGION_URL = 'https://raw.githubusercontent.com/rlaqhgus3959-bit/sejong-number/data/forest.json';
+    // --- 읍면동별 산불위험지수: 산림청 화면 자동수집 자료 ---
+    // 산림청 접속이 되는 PC의 Chrome 확장(산불위험지수 수집기)이 매시간 Firebase에 저장한 값입니다.
+    const FOREST_REGION_DB_PATH = 'forestRegions';
     const FOREST_REGION_CACHE_KEY = 'forestRiskCache/regions';
     const FOREST_REGION_USABLE_MS = 4 * 60 * 60 * 1000; // 기준 시각이 4시간 넘게 지난 값은 쓰지 않음
     const FOREST_REGION_ORDER = ['조치원읍','연기면','연동면','부강면','금남면','장군면','연서면','전의면','전동면','소정면',
         '반곡동','소담동','보람동','대평동','가람동','한솔동','나성동','새롬동','다정동','어진동','종촌동','고운동','아름동','도담동','산울동','해밀동','집현동'];
     let forestRegions = null;
-    let forestRegionsCheckedAt = 0;
 
     function usableForestRegions() {
         if (!forestRegions) {
@@ -7437,26 +7437,22 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         return Date.now() - baseAt < FOREST_REGION_USABLE_MS ? forestRegions : null;
     }
 
-    // 새 기준 시각의 값을 받았으면 true
-    async function refreshForestRegions() {
-        if (Date.now() - forestRegionsCheckedAt < 9 * 60 * 1000) return false;
-        forestRegionsCheckedAt = Date.now();
-        try {
-            const data = JSON.parse(await fetchTextWithTimeout(`${FOREST_REGION_URL}?t=${Math.floor(Date.now() / 300000)}`, 8000));
+    // 저장된 값이 바뀌면 모든 접속 화면의 카드가 바로 갱신됩니다.
+    function attachForestRegionsRealtime() {
+        db.ref(FOREST_REGION_DB_PATH).on('value', (snap) => {
+            const data = snap.val();
             const rows = (Array.isArray(data?.rows) ? data.rows : [])
                 .map(row => ({ name:String(row?.name || ''), mean:Number(row?.mean), max:Number(row?.max), min:Number(row?.min) }))
                 .filter(row => row.name && [row.mean, row.max, row.min].every(n => Number.isFinite(n) && n >= 0 && n <= 100))
                 .map(row => ({ ...row, office:getOfficeByAreaName(row.name) }))
                 .sort((a, b) => (FOREST_REGION_ORDER.indexOf(a.name) + 1 || 99) - (FOREST_REGION_ORDER.indexOf(b.name) + 1 || 99));
-            if (!rows.length) throw new Error('읍면동 값 없음');
-            const changed = data.base !== forestRegions?.base;
+            if (!rows.length) return;
             forestRegions = { base:String(data.base || ''), rows };
             try { localStorage.setItem(FOREST_REGION_CACHE_KEY, JSON.stringify(forestRegions)); } catch (e) {}
-            return changed;
-        } catch (e) {
-            console.warn('읍면동 산불위험지수 수신 실패:', e);
-            return false;
-        }
+            autoFetchForest();
+        }, (error) => {
+            console.warn('읍면동 산불위험지수 수신 실패:', error);
+        });
     }
 
     // --- 예비 표시: 산림청 공식 화면 ---
@@ -7687,7 +7683,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
                 </div>`;
                 }).join('') + sourceCard(
                     `출처: 산림청 국가산불위험예보시스템 · 읍면동 평균값${missing.length ? `<br><span style="font-size:10px; font-weight:500;">산림청 자료에 값이 없는 곳: ${missing.join('·')}</span>` : ''}`,
-                    `${escapeHtml(fmtBase(regions.base))} 기준 · 매시간 자동수집`);
+                    `${escapeHtml(fmtBase(regions.base))} 기준 · 매시간 새 값`);
                 syncForestOfficialTable();
                 return;
             }
@@ -7708,10 +7704,6 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         const age = cache ? Date.now() - Number(cache.savedAt) : Infinity;
         const usable = age >= 0 && age < CACHE_USABLE_MS ? cache : null;
         if (usable) renderForest(usable);
-        // 읍면동 값은 별도로 확인해, 새 값이 있으면 다시 그립니다.
-        refreshForestRegions().then(changed => {
-            if (changed) renderForest(loadCache());
-        });
         if (usable && age < CACHE_FRESH_MS) return;
         if (forestRefreshInProgress) return;
 
