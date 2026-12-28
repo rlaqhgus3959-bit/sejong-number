@@ -4,7 +4,7 @@ name: 산불위험지수 자동수집
 
 on:
   schedule:
-    - cron: '37,52 * * * *'   # 산림청이 매시 30분에 새 값을 발표하므로 그 뒤 두 번 수집
+    - cron: '3-59/10 * * * *'   # GitHub 예약 실행은 자주 건너뛰므로 10분마다 시도
   workflow_dispatch:           # Actions 화면에서 직접 실행
   push:
     paths:
