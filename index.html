@@ -7419,49 +7419,97 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
     let forestRefreshInProgress = false;
 
     // --- 읍면동별 산불위험지수: 산림청 화면 자동수집 자료 ---
-    // 산림청 접속이 되는 PC의 Chrome 확장(산불위험지수 수집기)이 매시간 Firebase에 저장한 값입니다.
+    // 두 곳에 저장된 값 중 기준 시각이 더 최근인 것을 씁니다.
+    //  1) Firebase: 산림청 접속이 되는 PC의 Chrome 확장(산불위험지수 수집기)이 매시간 저장
+    //  2) GitHub data 브랜치: 저장소의 자동수집(forest-data.yml)이 저장 (실행 간격이 일정하지 않음)
     const FOREST_REGION_DB_PATH = 'forestRegions';
     const FOREST_REGION_CACHE_KEY = 'forestRiskCache/regions';
-    const FOREST_REGION_USABLE_MS = 4 * 60 * 60 * 1000; // 기준 시각이 4시간 넘게 지난 값은 쓰지 않음
+    const FOREST_REGION_GITHUB_URL = 'https://raw.githubusercontent.com/rlaqhgus3959-bit/sejong-number/data/forest.json';
+    const FOREST_REGION_GITHUB_CHECK_MS = 9 * 60 * 1000;
+    const FOREST_REGION_FRESH_MS = 4 * 60 * 60 * 1000;   // 4시간이 지나면 '지난 값' 안내를 함께 표시
+    const FOREST_REGION_USABLE_MS = 24 * 60 * 60 * 1000; // 24시간이 지난 값은 쓰지 않음
     const FOREST_REGION_ORDER = ['조치원읍','연기면','연동면','부강면','금남면','장군면','연서면','전의면','전동면','소정면',
         '반곡동','소담동','보람동','대평동','가람동','한솔동','나성동','새롬동','다정동','어진동','종촌동','고운동','아름동','도담동','산울동','해밀동','집현동'];
     let forestRegions = null;
 
-    function usableForestRegions() {
+    let forestGithubCheckedAt = 0;
+
+    function forestBaseTime(base) {
+        const m = String(base || '').match(/^(\d{4})-(\d{2})-(\d{2}) (\d{1,2})$/);
+        return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]) - 9) : 0;
+    }
+
+    function loadForestRegions() {
         if (!forestRegions) {
             try { forestRegions = JSON.parse(localStorage.getItem(FOREST_REGION_CACHE_KEY) || 'null'); } catch (e) {}
         }
-        const m = String(forestRegions?.base || '').match(/^(\d{4})-(\d{2})-(\d{2}) (\d{1,2})$/);
-        if (!m || !Array.isArray(forestRegions.rows) || !forestRegions.rows.length) return null;
-        const baseAt = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]) - 9);
-        return Date.now() - baseAt < FOREST_REGION_USABLE_MS ? forestRegions : null;
+        return forestRegions;
+    }
+
+    function usableForestRegions() {
+        const data = loadForestRegions();
+        const baseAt = forestBaseTime(data?.base);
+        if (!baseAt || !Array.isArray(data.rows) || !data.rows.length) return null;
+        return Date.now() - baseAt < FOREST_REGION_USABLE_MS ? data : null;
+    }
+
+    // 4시간 안의 값이면 0, 그보다 오래된 값이면 지난 시간(시)을 돌려줍니다.
+    function forestRegionStaleHours(regions) {
+        const age = Date.now() - forestBaseTime(regions?.base);
+        return age < FOREST_REGION_FRESH_MS ? 0 : Math.floor(age / 3600000);
+    }
+
+    // 지금 가진 값보다 기준 시각이 최근일 때만 받아들입니다.
+    function applyForestRegions(data) {
+        const rows = (Array.isArray(data?.rows) ? data.rows : [])
+            .map(row => ({ name:String(row?.name || ''), mean:Number(row?.mean), max:Number(row?.max), min:Number(row?.min) }))
+            .filter(row => row.name && [row.mean, row.max, row.min].every(n => Number.isFinite(n) && n >= 0 && n <= 100))
+            .map(row => ({ ...row, office:getOfficeByAreaName(row.name) }))
+            .sort((a, b) => (FOREST_REGION_ORDER.indexOf(a.name) + 1 || 99) - (FOREST_REGION_ORDER.indexOf(b.name) + 1 || 99));
+        const baseAt = forestBaseTime(data?.base);
+        if (!rows.length || !baseAt || baseAt > Date.now() + 60 * 60 * 1000) return;
+        if (baseAt < forestBaseTime(loadForestRegions()?.base)) return;
+        const next = { base:String(data.base), rows };
+        if (JSON.stringify(next) === JSON.stringify(forestRegions)) return;
+        forestRegions = next;
+        try { localStorage.setItem(FOREST_REGION_CACHE_KEY, JSON.stringify(forestRegions)); } catch (e) {}
+        autoFetchForest();
     }
 
     // 저장된 값이 바뀌면 모든 접속 화면의 카드가 바로 갱신됩니다.
     function attachForestRegionsRealtime() {
-        db.ref(FOREST_REGION_DB_PATH).on('value', (snap) => {
-            const data = snap.val();
-            const rows = (Array.isArray(data?.rows) ? data.rows : [])
-                .map(row => ({ name:String(row?.name || ''), mean:Number(row?.mean), max:Number(row?.max), min:Number(row?.min) }))
-                .filter(row => row.name && [row.mean, row.max, row.min].every(n => Number.isFinite(n) && n >= 0 && n <= 100))
-                .map(row => ({ ...row, office:getOfficeByAreaName(row.name) }))
-                .sort((a, b) => (FOREST_REGION_ORDER.indexOf(a.name) + 1 || 99) - (FOREST_REGION_ORDER.indexOf(b.name) + 1 || 99));
-            if (!rows.length) return;
-            forestRegions = { base:String(data.base || ''), rows };
-            try { localStorage.setItem(FOREST_REGION_CACHE_KEY, JSON.stringify(forestRegions)); } catch (e) {}
-            autoFetchForest();
-        }, (error) => {
+        db.ref(FOREST_REGION_DB_PATH).on('value', (snap) => applyForestRegions(snap.val()), (error) => {
             console.warn('읍면동 산불위험지수 수신 실패:', error);
         });
     }
 
+    async function checkForestRegionsOnGithub() {
+        if (Date.now() - forestGithubCheckedAt < FOREST_REGION_GITHUB_CHECK_MS) return;
+        forestGithubCheckedAt = Date.now();
+        try {
+            applyForestRegions(JSON.parse(await fetchTextWithTimeout(FOREST_REGION_GITHUB_URL, 8000)));
+        } catch (e) {
+            forestGithubCheckedAt = 0; // 다음 확인 때 다시 시도
+            console.warn('GitHub 읍면동 산불위험지수 수신 실패:', e);
+        }
+    }
+
     // --- 예비 표시: 산림청 공식 화면 ---
-    // 위 자동수집 자료가 없거나 오래됐을 때만, 산림청 읍면동 표를 앱 안에 그대로 띄웁니다.
+    // 24시간 안의 자동수집 자료가 없을 때, 또는 지난 값을 보다가 '산림청 현재값 보기'를 눌렀을 때만
+    // 산림청 읍면동 표를 앱 안에 그대로 띄웁니다.
     const FOREST_OFFICIAL_URL = 'https://forestfire.nifos.go.kr/sys/fds/dstrStats.do?searchCtprvn=36&searchSigngu=36110&searchEmd=0&searchDetailCode=0&searchGrd=&searchSort=2';
     const FOREST_OFFICIAL_MIN_WIDTH = 680; // 평균 열까지 한 화면에 들어오는 폭
     const FOREST_OFFICIAL_HEIGHT = 460;
     let forestLatestBase = ''; // 마지막으로 받은 자료의 기준 시각
     let forestShownBase = '';  // 공식 표를 불러온 시점의 기준 시각
+    let forestOfficialOpened = false; // 지난 값 안내에서 공식 표를 펼쳤는지
+
+    function toggleForestOfficialTable() {
+        forestOfficialOpened = !forestOfficialOpened;
+        const button = document.getElementById('forest-official-toggle');
+        if (button) button.textContent = forestOfficialOpened ? '산림청 표 닫기' : '산림청 현재값 보기';
+        syncForestOfficialTable();
+    }
 
     function fitForestOfficialTable() {
         const view = document.getElementById('forest-official-view');
@@ -7492,7 +7540,9 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
     function syncForestOfficialTable(base = '') {
         if (base) forestLatestBase = base;
         const box = document.getElementById('forest-official');
-        if (box && usableForestRegions()) {
+        const regions = usableForestRegions();
+        if (regions && !forestRegionStaleHours(regions)) forestOfficialOpened = false;
+        if (box && regions && !forestOfficialOpened) {
             box.innerHTML = ''; // 지역별 카드가 있으면 공식 화면은 띄우지 않음
             return;
         }
@@ -7528,6 +7578,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         const gridEl = document.getElementById('forest-grid');
         const statusEl = document.getElementById('forest-status-text');
         if (!gridEl || !statusEl) return;
+        checkForestRegionsOnGithub();
 
         const API_URL = 'https://apis.data.go.kr/1400377/forestPointV2/forestPointListSigunguSearchV2';
         const SEJONG_CODE = '36110';
@@ -7646,7 +7697,9 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
 
             const regions = usableForestRegions();
             const regionRows = regions ? filterRowsByOffice(regions.rows, 'forest') : [];
-            const topRow = regionRows.reduce((top, item) => !top || item.mean > top.mean ? item : top, null);
+            const staleHours = regions ? forestRegionStaleHours(regions) : 0;
+            // 지난 값으로는 '최고 지역'을 판정하지 않습니다.
+            const topRow = staleHours ? null : regionRows.reduce((top, item) => !top || item.mean > top.mean ? item : top, null);
             const top = getLevel(topRow ? topRow.mean : null);
             renderWeatherFilterButtons('forest');
 
@@ -7672,7 +7725,14 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
 
             if (regionRows.length) {
                 const missing = FOREST_REGION_ORDER.filter(name => !regions.rows.some(item => item.name === name));
-                gridEl.innerHTML = regionRows.map(item => {
+                const staleNotice = staleHours ? `<div class="rain-cell" style="grid-column:1/-1; background:var(--card); border:1px solid var(--orange); padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; text-align:left;">
+                    <div style="min-width:0;">
+                        <div style="font-size:12px; color:var(--orange); font-weight:900; word-break:keep-all;">아래 지역값은 ${escapeHtml(fmtBase(regions.base))} 기준 <span style="white-space:nowrap;">(${staleHours}시간 전)</span></div>
+                        <div style="font-size:10px; color:var(--sub); margin-top:3px; word-break:keep-all;">${row ? `위 세종시 값은 ${escapeHtml(fmtBase(row.base))} 기준입니다.` : '새 값을 기다리는 중입니다.'}</div>
+                    </div>
+                    <button type="button" id="forest-official-toggle" class="forest-link-btn" style="border:0; flex:none; cursor:pointer; font-family:inherit;" onclick="toggleForestOfficialTable()">${forestOfficialOpened ? '산림청 표 닫기' : '산림청 현재값 보기'}</button>
+                </div>` : '';
+                gridEl.innerHTML = staleNotice + regionRows.map(item => {
                     const level = getLevel(item.mean);
                     return `<div class="rain-cell">
                     <div class="rain-loc">${escapeHtml(item.name)}</div>
@@ -7683,8 +7743,8 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
                 </div>`;
                 }).join('') + sourceCard(
                     `출처: 산림청 국가산불위험예보시스템 · 읍면동 평균값${missing.length ? `<br><span style="font-size:10px; font-weight:500;">산림청 자료에 값이 없는 곳: ${missing.join('·')}</span>` : ''}`,
-                    `${escapeHtml(fmtBase(regions.base))} 기준 · 매시간 새 값`);
-                syncForestOfficialTable();
+                    `${escapeHtml(fmtBase(regions.base))} 기준${staleHours ? '' : ' · 매시간 새 값'}`);
+                syncForestOfficialTable(row?.base || '');
                 return;
             }
 
