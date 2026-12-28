@@ -3372,6 +3372,7 @@
         </div>
         <div class="filter-group" id="forest-office-filters" style="margin-bottom:15px;"></div>
         <div class="rain-grid" id="forest-grid"></div>
+        <div id="forest-official"></div>
     </div>
 </div>
 
@@ -3540,6 +3541,8 @@
             <select id="manual-warning-name" class="weather-manual-field-select">
                 <option value="폭염주의보">폭염주의보</option>
                 <option value="폭염경보">폭염경보</option>
+                <option value="폭염중대경보">폭염중대경보</option>
+                <option value="열대야주의보">열대야주의보</option>
                 <option value="호우주의보">호우주의보</option>
                 <option value="호우경보">호우경보</option>
                 <option value="강풍주의보">강풍주의보</option>
@@ -3601,7 +3604,7 @@
     // 기상특보 알림 필터 - 세종권 발표만 허용
     // 강원·충남·충북 등 세종권 외 통보문, 그리고 단순 해제/취소 통보문은 HTML 알림에서 차단합니다.
     const WEATHER_NOTIFICATION_RE = /(기상특보|특보|주의보|경보|호우|대설|강풍|풍랑|한파|폭염|건조|태풍|황사|폭풍해일|지진해일|안개|열대야)/;
-    const WEATHER_WARNING_NAME_RE = /(태풍|호우|대설|강풍|풍랑|한파|폭염|건조|황사|폭풍해일|지진해일|안개|열대야)\s*(주의보|경보)/;
+    const WEATHER_WARNING_NAME_RE = /(태풍|호우|대설|강풍|풍랑|한파|폭염|건조|황사|폭풍해일|지진해일|안개|열대야)\s*(주의보|중대\s*경보|경보)/;
 
     function normalizeNotificationText(value) {
         return String(value || '')
@@ -3635,7 +3638,7 @@
 
     function hasSejongNewWeatherAnnouncement(value) {
         const text = normalizeNotificationText(value);
-        const warning = '(?:태풍|호우|대설|강풍|풍랑|한파|폭염|건조|황사|폭풍해일|지진해일|안개|열대야)\\s*(?:주의보|경보)';
+        const warning = '(?:태풍|호우|대설|강풍|풍랑|한파|폭염|건조|황사|폭풍해일|지진해일|안개|열대야)\\s*(?:주의보|중대\\s*경보|경보)';
         const action = '(?:발표|발령|발효)';
         const sejong = '(?:세종\\s*\\(\\s*세종\\s*\\)|세종\\s*\\(\\s*세종북부\\s*\\)|세종\\s*\\(\\s*세종남부\\s*\\)|세종특별자치시|세종북부|세종남부|(?:^|[\\s,·ㆍ/()\\[\\]:：-])세종(?:$|[\\s,·ㆍ/()\\[\\]:：-]))';
 
@@ -5083,6 +5086,15 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
     function renderWeatherFilterButtons(section) {
         const wrap = document.getElementById(`${section}-office-filters`);
         if (!wrap) return;
+        // 산불위험지수는 읍면동 값을 받았을 때만 관할 버튼을 표시합니다.
+        if (section === 'forest') {
+            const hasRegions = !!usableForestRegions();
+            wrap.style.display = hasRegions ? '' : 'none';
+            if (!hasRegions) {
+                wrap.innerHTML = '';
+                return;
+            }
+        }
         const active = weatherOfficeFilters[section] || 'all';
 
         // 강수량·적설량·산불위험지수는 전체 화면에서는 전체 → 북부서 → 남부서,
@@ -5915,6 +5927,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         const el = document.getElementById(id);
         if (el) el.classList.toggle('open');
         syncRealtimeSubscriptions();
+        if (id === 'sec-forest') syncForestOfficialTable();
     }
 
     function toggleRainInfo(e) {
@@ -6136,10 +6149,21 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         }, 120000);
     }
 
+    // 산불위험지수: 10분마다 확인하고, 마지막 수신 후 30분이 지났을 때만 다시 조회합니다.
+    let forestAutoRefreshTimer = null;
+    function startForestAutoRefresh() {
+        if (forestAutoRefreshTimer) clearInterval(forestAutoRefreshTimer);
+        forestAutoRefreshTimer = setInterval(() => {
+            if (document.hidden) return;
+            autoFetchForest();
+        }, 600000);
+    }
+
     function startWeatherAutoRefresh() {
         startRainAutoRefresh();
         startSnowAutoRefresh();
         startSpecialAutoRefresh();
+        startForestAutoRefresh();
     }
 
     function getVilageFcstBase() {
@@ -6610,6 +6634,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
                 area: mapping.name,
                 office: mapping.office,
                 displayOffice: mapping.office,
+                col: index,
                 dailyRain: parseSejongDailyRainNumber(totals[index]),
                 recentRain: null,
                 source: 'SEJONG_DAILY'
@@ -6618,25 +6643,46 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         return rows;
     }
 
-    function parseSejongDailyRainPlainText(text) {
-        const plain = String(text || '')
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/&nbsp;/gi, ' ')
-            .replace(/\r/g, '\n')
-            .replace(/[|]+/g, ' ')
-            .replace(/[-]{3,}/g, ' ')
-            .replace(/[\t ]+/g, ' ')
-            .replace(/\n\s+/g, '\n');
-        const lines = plain.split(/\n+/).map(line => line.trim()).filter(Boolean);
-        const headerIndex = lines.findIndex(line => /구\s*분/.test(line) && line.includes('조치원') && line.includes('금남'));
-        if (headerIndex < 0) throw new Error('세종시 일간강우량 표 머리글을 찾지 못했습니다.');
-        const totalIndex = lines.findIndex((line, idx) => idx > headerIndex && /^합계(?:\s|$)/.test(line));
-        if (totalIndex < 0) throw new Error('세종시 일간강우량 합계 행을 찾지 못했습니다.');
-        const headers = lines[headerIndex].split(/\s+/);
-        const totals = lines[totalIndex].split(/\s+/);
+    // 머리글(구분) · 합계 · 01시~24시 행을 찾아 지역별 일 누적과 시간 최다 강우를 만듭니다.
+    function buildSejongDailyRainFromCells(cellRows) {
+        let headers = null;
+        let totals = null;
+        const hours = [];
+        cellRows.forEach(cells => {
+            if (!cells.length) return;
+            const label = normalizeSejongDailyHeader(cells[0]);
+            if (!headers) {
+                if (label.includes('구분') && cells.some(cell => normalizeSejongDailyHeader(cell).includes('조치원'))) headers = cells;
+                return;
+            }
+            if (cells.length !== headers.length) return;
+            if (!totals && label.includes('합계')) totals = cells;
+            else if (/^\d{1,2}시$/.test(label)) hours.push(cells);
+        });
+        if (!headers) throw new Error('세종시 일간강우량 표 머리글을 찾지 못했습니다.');
+        if (!totals) throw new Error('세종시 일간강우량 합계 행을 찾지 못했습니다.');
         const rows = buildSejongDailyRainRows(headers, totals);
         if (!rows.length) throw new Error('세종시 일간강우량 지역값 없음');
+        rows.forEach(row => {
+            row.peakRain = 0;
+            row.peakHour = '';
+            hours.forEach(cells => {
+                const value = parseSejongDailyRainNumber(cells[row.col]);
+                if (value > row.peakRain) {
+                    row.peakRain = value;
+                    row.peakHour = normalizeSejongDailyHeader(cells[0]);
+                }
+            });
+        });
         return rows;
+    }
+
+    // 중계 경로가 표를 마크다운(| **합계** | 0 | ...)으로 바꿔 주는 경우를 위한 해석입니다.
+    function parseSejongDailyRainPlainText(text) {
+        const cellRows = String(text || '').split(/\r?\n/)
+            .filter(line => line.trim().startsWith('|'))
+            .map(line => line.trim().replace(/^\||\|$/g, '').split('|').map(cell => cell.replace(/\*/g, '').trim()));
+        return buildSejongDailyRainFromCells(cellRows);
     }
 
     function parseSejongDailyRainHtml(text) {
@@ -6645,35 +6691,13 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         if (/접근이\s*차단|access\s*denied|captcha/i.test(html)) throw new Error('세종시 일간강우량 접근 차단');
 
         const doc = new DOMParser().parseFromString(html, 'text/html');
-        const tables = Array.from(doc.querySelectorAll('table'));
-        const table = tables.find(t => {
+        const table = Array.from(doc.querySelectorAll('table')).find(t => {
             const textContent = String(t.textContent || '').replace(/\s+/g, ' ');
             return textContent.includes('조치원') && textContent.includes('합계') && (textContent.includes('금남') || textContent.includes('연동'));
         });
-
         if (!table) return parseSejongDailyRainPlainText(html);
-
-        const trList = Array.from(table.querySelectorAll('tr'));
-        let headerCells = [];
-        let totalCells = [];
-        for (const tr of trList) {
-            const cells = Array.from(tr.querySelectorAll('th,td')).map(cell => String(cell.textContent || '').replace(/\s+/g, ' ').trim());
-            if (!cells.length) continue;
-            const joined = cells.join('|');
-            if (!headerCells.length && /구\s*분/.test(joined) && (joined.includes('조치원') || joined.includes('연기면'))) {
-                headerCells = cells;
-                continue;
-            }
-            if (normalizeSejongDailyHeader(cells[0]).includes('합계') && cells.length >= 5) {
-                totalCells = cells;
-                break;
-            }
-        }
-        if (!headerCells.length || !totalCells.length) return parseSejongDailyRainPlainText(html);
-
-        const rows = buildSejongDailyRainRows(headerCells, totalCells);
-        if (!rows.length) throw new Error('세종시 일간강우량 지역값 없음');
-        return rows;
+        return buildSejongDailyRainFromCells(Array.from(table.querySelectorAll('tr'))
+            .map(tr => Array.from(tr.querySelectorAll('th,td')).map(cell => String(cell.textContent || '').replace(/\s+/g, ' ').trim())));
     }
 
     function scoreSejongDailyRainRows(rows) {
@@ -6689,16 +6713,19 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
     }
 
-    function getSejongDailyRainTargetUrls() {
-        const now = getKstDate();
-        const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-        const ymdDash = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-        const cacheKey = Date.now();
-        return [
-            `${SEJONG_DAILY_RAIN_URL}?_=${cacheKey}`,
-            `${SEJONG_DAILY_RAIN_URL}?searchDate=${ymdDash}&_=${cacheKey}`,
-            `${SEJONG_DAILY_RAIN_URL}?searchDt=${ymd}&_=${cacheKey}`
-        ];
+    // 같은 1분 안에 여러 기기가 조회하면 중계 서버에 저장된 같은 응답을 함께 쓰도록 분 단위 값을 붙입니다.
+    function sejongPageUrl(baseUrl, attempt = 0) {
+        return `${baseUrl}?_=${Math.floor(Date.now() / 60000)}${attempt ? `r${attempt}` : ''}`;
+    }
+
+    // 중계 응답이 가끔 표 없이 오므로, 실패하면 1.5초 뒤 새 주소로 한 번 더 시도합니다.
+    async function withSejongRetry(task) {
+        try {
+            return await task(0);
+        } catch (firstError) {
+            await rtDelay(1500);
+            return task(1);
+        }
     }
 
     function getSejongDailyRainCache() {
@@ -6732,25 +6759,21 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         return cached;
     }
 
-    function buildSejongDailyRainProxyUrls(targetUrl) {
-        // 세종시 서버는 타 도메인 직접 호출을 막기 때문에(CORS),
-        // 여러 공개 중계 경로를 동시에 시도해 가장 먼저 성공한 응답을 사용합니다.
+    // 세종시 서버는 타 도메인 직접 호출을 막기 때문에(CORS) 중계 경로가 필요합니다.
+    // '26.12.28. 점검: 기존 10개 경로 중 r.jina.ai만 응답 → 원본 HTML을 그대로 받는 방식으로 지정해 1순위로 사용하고,
+    // 인증키가 필요해졌거나 종료된 경로(corsproxy.io, cors.lol, corsfix, thingproxy)는 제외했습니다.
+    const SEJONG_RELAY_TIMEOUT_MS = 20000;
+    function buildSejongRelayRequests(targetUrl) {
         return [
-            targetUrl,
-            `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`,
-            `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
-            `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`,
-            `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`,
-            `https://api.cors.lol/?url=${encodeURIComponent(targetUrl)}`,
-            `https://proxy.corsfix.com/?${targetUrl}`,
-            `https://thingproxy.freeboard.io/fetch/${targetUrl}`,
-            `https://r.jina.ai/${targetUrl}`,
-            `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`
+            { url: `https://r.jina.ai/${targetUrl}`, headers: { 'x-engine': 'direct', 'x-respond-with': 'html' } },
+            { url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}` },
+            { url: `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}` }
         ];
     }
 
-    async function fetchSejongDailyRainCandidate(url, rank, signal) {
-        const res = await fetch(url, { cache: 'no-store', signal });
+    async function fetchSejongDailyRainCandidate(request, rank, signal) {
+        const { url, headers } = request;
+        const res = await fetch(url, { cache: 'no-store', signal, headers });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const body = await res.text();
         const parsedRows = parseSejongDailyRainHtml(body);
@@ -6800,17 +6823,8 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
     }
 
     async function fetchSejongDailyRainText() {
-        const targetUrls = getSejongDailyRainTargetUrls();
-
-        // 기본 당일 페이지가 정상적으로 열리는 경우에는 이 1개 화면만 빠르게 가져옵니다.
-        try {
-            return await fetchFirstSejongDailyRainCandidate(buildSejongDailyRainProxyUrls(targetUrls[0]), 9000);
-        } catch (primaryError) {
-            // 세종시 서버의 날짜 파라미터가 달라지는 경우에만 보조 주소를 시도합니다.
-            const fallbackUrls = targetUrls.slice(1).flatMap(targetUrl => buildSejongDailyRainProxyUrls(targetUrl));
-            if (!fallbackUrls.length) throw primaryError;
-            return fetchFirstSejongDailyRainCandidate(fallbackUrls, 9500);
-        }
+        return withSejongRetry(attempt => fetchFirstSejongDailyRainCandidate(
+            buildSejongRelayRequests(sejongPageUrl(SEJONG_DAILY_RAIN_URL, attempt)), SEJONG_RELAY_TIMEOUT_MS));
     }
 
     async function fetchSejongDailyRainShared() {
@@ -6826,7 +6840,14 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         return sejongDailyRainFetchPromise;
     }
 
-    function renderSejongDailyRainCards(rowsAll, filterLabel) {
+    // 세종시 자료의 실제 수신 시각. 3분 넘게 새 값을 못 받으면 지연을 표시합니다.
+    function sejongReceivedText(savedAt) {
+        const time = new Date(Number(savedAt) || Date.now()).toLocaleTimeString('ko-KR', { timeZone:'Asia/Seoul', hour:'2-digit', minute:'2-digit' });
+        const late = Date.now() - (Number(savedAt) || Date.now()) > 3 * 60 * 1000;
+        return `수신 ${time} · ${late ? '<b style="color:var(--orange);">새 값 수신 지연</b>' : '1분 자동갱신'}`;
+    }
+
+    function renderSejongDailyRainCards(rowsAll, filterLabel, savedAt = Date.now()) {
         const gridEl = document.getElementById('rain-grid');
         const avgRainEl = document.getElementById('avg-rain-val');
         const maxRainEl = document.getElementById('max-rain-area-val');
@@ -6834,7 +6855,6 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         const valid = rows.filter(row => !row.error);
         const avg = valid.length ? valid.reduce((sum, row) => sum + Number(row.dailyRain || 0), 0) / valid.length : 0;
         const maxRow = valid.length ? valid.reduce((max, row) => Number(row.dailyRain || 0) > Number(max.dailyRain || 0) ? row : max, valid[0]) : null;
-        const receivedAt = getKstDate().toLocaleTimeString('ko-KR', { hour:'2-digit', minute:'2-digit' });
 
         let html = '';
         rows.forEach(row => {
@@ -6845,7 +6865,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
                 <div class="rain-loc">${row.name}</div>
                 <div style="font-size:9px; color:var(--sub); margin-bottom:4px;">${row.displayOffice}</div>
                 <div class="${valClass}" style="${colorStyle}">${daily.toFixed(1)}<small>mm</small></div>
-                <div style="font-size:10px; color:${daily > 0 ? 'var(--blue)' : 'var(--sub)'}; margin-top:4px; font-weight:700;">${daily > 0 ? '일간 강우 관측' : '강우 없음'}</div>
+                <div style="font-size:10px; color:${daily > 0 ? 'var(--blue)' : 'var(--sub)'}; margin-top:4px; font-weight:700;">${daily > 0 ? (row.peakRain > 0 ? `시간 최다 ${Number(row.peakRain).toFixed(1)} (${row.peakHour})` : '일간 강우 관측') : '강우 없음'}</div>
             </div>`;
         });
 
@@ -6853,8 +6873,8 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         html += `<div class="rain-cell" style="background:var(--card); border:1px solid var(--line);">
             <div class="rain-loc" style="color:var(--text);">출처</div>
             <div class="rain-val" style="font-size:11px; color:var(--sub);">세종시 일간강우량 · 합계</div>
-            <div style="font-size:10px; color:var(--green); margin-top:4px;">${filterLabel} · 조치원·연기면 등 합계값 직접 반영</div>
-            <div style="font-size:9px; color:var(--sub); margin-top:2px;">수신 ${receivedAt} · 1분 자동갱신</div>
+            <div style="font-size:10px; color:var(--green); margin-top:4px;">${filterLabel} · 오늘 0시부터 누적 · 세종시 재난안전대책본부</div>
+            <div style="font-size:9px; color:var(--sub); margin-top:2px;">${sejongReceivedText(savedAt)}</div>
         </div>`;
 
         gridEl.innerHTML = html;
@@ -6869,7 +6889,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
 
         // 재진입·관할 전환 시 최근 데이터는 즉시 다시 그려서 빈 화면·스피너를 없앱니다.
         if (cached) {
-            renderSejongDailyRainCards(cached.rows, filterLabel);
+            renderSejongDailyRainCards(cached.rows, filterLabel, cached.savedAt);
             if (cached.age < SEJONG_DAILY_RAIN_CACHE_FRESH_MS) {
                 isRainFetching = false;
                 return;
@@ -6885,7 +6905,11 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
             renderSejongDailyRainCards(result.parsedRows, getSectionFilterLabel('rain'));
             isRainFetching = false;
         } catch (sejongError) {
-            // 세종시 일간강우량 수신이 늦거나 차단될 경우 기존 기상청 AWS를 보조값으로 사용합니다.
+            // 15분 이내에 받은 세종시 값이 있으면 그대로 두고, 없을 때만 기상청 보조값으로 전환합니다.
+            if (cached) {
+                isRainFetching = false;
+                return;
+            }
             console.warn('세종시 일간강우량 수신 실패, AWS 보조값 사용:', sejongError);
             try {
                 if (!cached && !silent) gridEl.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:10px; color:var(--sub); font-size:12px;"><i class="fas fa-spinner fa-spin"></i> 세종시 자료 수신지연 · 기상청 AWS 보조값 확인중...</div>`;
@@ -6998,6 +7022,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
                 <div style="font-size:10px; color:var(--green); margin-top:4px;">${filterLabel} · 기준 ${base.baseDate} ${base.baseTime}</div>
                 <div style="font-size:9px; color:var(--sub); margin-top:2px;">수신 ${recvTime} · 1분 자동갱신</div>
             </div>`;
+            html = `<div class="rain-cell" style="grid-column:1/-1; border:1px solid var(--orange); padding:9px 10px; font-size:11px; font-weight:700; color:var(--orange); line-height:1.5; word-break:keep-all;">세종시 자료 수신 실패로 기상청 보조값 표시 중입니다. 큰 숫자는 이 기기가 받은 시간만 더한 값이라 실제 일 누적보다 적을 수 있습니다. '최근1시간' 값을 참고하세요.</div>` + html;
 
             gridEl.innerHTML = html;
             avgRainEl.innerText = `${avg.toFixed(1)} mm`;
@@ -7161,8 +7186,9 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         return cached;
     }
 
-    async function fetchSejongSnowCandidate(url, signal) {
-        const res = await fetch(url, { cache: 'no-store', signal });
+    async function fetchSejongSnowCandidate(request, signal) {
+        const { url, headers } = request;
+        const res = await fetch(url, { cache: 'no-store', signal, headers });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const body = await res.text();
         return { url, parsedRows: parseSejongSnowHtml(body) };
@@ -7203,9 +7229,9 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
 
     async function fetchSejongSnowShared() {
         if (sejongSnowFetchPromise) return sejongSnowFetchPromise;
-        const targetUrl = `${SEJONG_SNOW_URL}?_=${Date.now()}`;
         // 중계 경로 목록은 일간강우량과 같은 것을 사용합니다.
-        sejongSnowFetchPromise = fetchFirstSejongSnowCandidate(buildSejongDailyRainProxyUrls(targetUrl), 9000)
+        sejongSnowFetchPromise = withSejongRetry(attempt => fetchFirstSejongSnowCandidate(
+            buildSejongRelayRequests(sejongPageUrl(SEJONG_SNOW_URL, attempt)), SEJONG_RELAY_TIMEOUT_MS))
             .then(result => {
                 saveSejongSnowCache(result.parsedRows);
                 return result;
@@ -7221,7 +7247,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         return value === null || value === undefined || !Number.isFinite(num) ? '-' : num.toFixed(1);
     }
 
-    function renderSejongSnowCards(rowsAll, filterLabel) {
+    function renderSejongSnowCards(rowsAll, filterLabel, savedAt = Date.now()) {
         const gridEl = document.getElementById('snow-grid');
         const avgSnowEl = document.getElementById('avg-snow-val');
         const maxSnowEl = document.getElementById('max-snow-area-val');
@@ -7229,7 +7255,6 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         const valid = rows.filter(row => !row.error);
         const avg = valid.length ? valid.reduce((sum, row) => sum + Number(row.snow || 0), 0) / valid.length : 0;
         const maxRow = valid.length ? valid.reduce((max, row) => Number(row.snow || 0) > Number(max.snow || 0) ? row : max, valid[0]) : null;
-        const receivedAt = getKstDate().toLocaleTimeString('ko-KR', { hour:'2-digit', minute:'2-digit' });
 
         let html = '';
         rows.forEach(row => {
@@ -7250,7 +7275,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
             <div class="rain-loc" style="color:var(--text);">출처</div>
             <div class="rain-val" style="font-size:11px; color:var(--sub);">세종시 적설정보 · 적설량</div>
             <div style="font-size:10px; color:var(--green); margin-top:4px;">${filterLabel} · 읍·면·생활권 관측값 직접 반영</div>
-            <div style="font-size:9px; color:var(--sub); margin-top:2px;">수신 ${receivedAt} · 1분 자동갱신</div>
+            <div style="font-size:9px; color:var(--sub); margin-top:2px;">${sejongReceivedText(savedAt)}</div>
         </div>`;
 
         gridEl.innerHTML = html;
@@ -7266,7 +7291,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
 
         // 재진입·관할 전환 시 최근 데이터는 즉시 다시 그려서 빈 화면·스피너를 없앱니다.
         if (cached) {
-            renderSejongSnowCards(cached.rows, filterLabel);
+            renderSejongSnowCards(cached.rows, filterLabel, cached.savedAt);
             if (cached.age < SEJONG_SNOW_CACHE_FRESH_MS) return;
         } else if (!silent) {
             gridEl.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:10px; color:var(--sub); font-size:12px;"><i class="fas fa-spinner fa-spin"></i> 세종시 적설정보 확인중...</div>`;
@@ -7392,449 +7417,318 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
 
     let forestRefreshInProgress = false;
 
+    // --- 읍면동별 산불위험지수: GitHub 자동수집 자료 ---
+    // .github/workflows/forest-data.yml이 매시간 산림청 값을 받아 data 브랜치에 저장한 파일입니다.
+    const FOREST_REGION_URL = 'https://raw.githubusercontent.com/rlaqhgus3959-bit/sejong-number/data/forest.json';
+    const FOREST_REGION_CACHE_KEY = 'forestRiskCache/regions';
+    const FOREST_REGION_USABLE_MS = 4 * 60 * 60 * 1000; // 기준 시각이 4시간 넘게 지난 값은 쓰지 않음
+    const FOREST_REGION_ORDER = ['조치원읍','연기면','연동면','부강면','금남면','장군면','연서면','전의면','전동면','소정면',
+        '반곡동','소담동','보람동','대평동','가람동','한솔동','나성동','새롬동','다정동','어진동','종촌동','고운동','아름동','도담동','산울동','해밀동','집현동'];
+    let forestRegions = null;
+    let forestRegionsCheckedAt = 0;
+
+    function usableForestRegions() {
+        if (!forestRegions) {
+            try { forestRegions = JSON.parse(localStorage.getItem(FOREST_REGION_CACHE_KEY) || 'null'); } catch (e) {}
+        }
+        const m = String(forestRegions?.base || '').match(/^(\d{4})-(\d{2})-(\d{2}) (\d{1,2})$/);
+        if (!m || !Array.isArray(forestRegions.rows) || !forestRegions.rows.length) return null;
+        const baseAt = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]) - 9);
+        return Date.now() - baseAt < FOREST_REGION_USABLE_MS ? forestRegions : null;
+    }
+
+    // 새 기준 시각의 값을 받았으면 true
+    async function refreshForestRegions() {
+        if (Date.now() - forestRegionsCheckedAt < 9 * 60 * 1000) return false;
+        forestRegionsCheckedAt = Date.now();
+        try {
+            const data = JSON.parse(await fetchTextWithTimeout(`${FOREST_REGION_URL}?t=${Math.floor(Date.now() / 300000)}`, 8000));
+            const rows = (Array.isArray(data?.rows) ? data.rows : [])
+                .map(row => ({ name:String(row?.name || ''), mean:Number(row?.mean), max:Number(row?.max), min:Number(row?.min) }))
+                .filter(row => row.name && [row.mean, row.max, row.min].every(n => Number.isFinite(n) && n >= 0 && n <= 100))
+                .map(row => ({ ...row, office:getOfficeByAreaName(row.name) }))
+                .sort((a, b) => (FOREST_REGION_ORDER.indexOf(a.name) + 1 || 99) - (FOREST_REGION_ORDER.indexOf(b.name) + 1 || 99));
+            if (!rows.length) throw new Error('읍면동 값 없음');
+            const changed = data.base !== forestRegions?.base;
+            forestRegions = { base:String(data.base || ''), rows };
+            try { localStorage.setItem(FOREST_REGION_CACHE_KEY, JSON.stringify(forestRegions)); } catch (e) {}
+            return changed;
+        } catch (e) {
+            console.warn('읍면동 산불위험지수 수신 실패:', e);
+            return false;
+        }
+    }
+
+    // --- 예비 표시: 산림청 공식 화면 ---
+    // 위 자동수집 자료가 없거나 오래됐을 때만, 산림청 읍면동 표를 앱 안에 그대로 띄웁니다.
+    const FOREST_OFFICIAL_URL = 'https://forestfire.nifos.go.kr/sys/fds/dstrStats.do?searchCtprvn=36&searchSigngu=36110&searchEmd=0&searchDetailCode=0&searchGrd=&searchSort=2';
+    const FOREST_OFFICIAL_MIN_WIDTH = 680; // 평균 열까지 한 화면에 들어오는 폭
+    const FOREST_OFFICIAL_HEIGHT = 460;
+    let forestLatestBase = ''; // 마지막으로 받은 자료의 기준 시각
+    let forestShownBase = '';  // 공식 표를 불러온 시점의 기준 시각
+
+    function fitForestOfficialTable() {
+        const view = document.getElementById('forest-official-view');
+        const frame = document.getElementById('forest-official-frame');
+        if (!view || !frame || !view.clientWidth) return;
+        const scale = Math.min(1, view.clientWidth / FOREST_OFFICIAL_MIN_WIDTH);
+        frame.style.width = `${view.clientWidth / scale}px`;
+        frame.style.height = `${FOREST_OFFICIAL_HEIGHT / scale}px`;
+        frame.style.transform = `scale(${scale})`;
+    }
+
+    // 공식 화면이 표 위치(#searchSort)로 이동할 때 앱 화면까지 따라 내려가는 것을 막습니다.
+    // 사용자가 직접 화면을 움직이면 바로 해제합니다.
+    function keepScrollWhileLoading(frame) {
+        const y = window.scrollY;
+        const userEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+        const hold = () => { if (window.scrollY !== y) window.scrollTo(0, y); };
+        const release = () => {
+            window.removeEventListener('scroll', hold);
+            userEvents.forEach(name => window.removeEventListener(name, release));
+        };
+        window.addEventListener('scroll', hold);
+        userEvents.forEach(name => window.addEventListener(name, release, { passive:true }));
+        frame.addEventListener('load', () => setTimeout(release, 600), { once:true });
+        setTimeout(release, 12000);
+    }
+
+    function syncForestOfficialTable(base = '') {
+        if (base) forestLatestBase = base;
+        const box = document.getElementById('forest-official');
+        if (box && usableForestRegions()) {
+            box.innerHTML = ''; // 지역별 카드가 있으면 공식 화면은 띄우지 않음
+            return;
+        }
+        if (!box || !rtIsSectionOpen('sec-forest')) return;
+        // 처음 펼쳤을 때, 그리고 새 기준 시각의 자료가 나왔을 때만 표를 불러옵니다.
+        if (!box.firstChild || (forestShownBase && forestShownBase !== forestLatestBase)) {
+            box.innerHTML = `
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin:16px 2px 8px;">
+                    <div style="font-size:13px; font-weight:900; color:var(--text);">읍면동별 산불위험지수 <span style="font-size:10px; font-weight:700; color:var(--sub);">평균 높은 순</span></div>
+                    <a href="${FOREST_OFFICIAL_URL}#searchSort" target="_blank" rel="noopener" class="forest-link-btn">크게 보기</a>
+                </div>
+                <div id="forest-official-view" style="position:relative; width:100%; height:${FOREST_OFFICIAL_HEIGHT}px; overflow:hidden; border:1px solid var(--line); border-radius:14px; background:#fff;">
+                    <div id="forest-official-loading" style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:12px; color:#6b7280;"><i class="fas fa-spinner fa-spin" style="margin-right:6px;"></i> 산림청 화면 불러오는 중...</div>
+                    <iframe id="forest-official-frame" title="산림청 세종시 읍면동별 산불위험지수" style="position:absolute; left:0; top:0; border:0; transform-origin:0 0;"></iframe>
+                </div>
+                <div style="font-size:10px; color:var(--sub); margin:7px 2px 0; line-height:1.5; word-break:keep-all;">산림청 국가산불위험예보시스템 화면입니다. 표 안에서 위아래로 밀어 보세요. 산림이 없는 동은 표에 나오지 않습니다.</div>`;
+            const frame = document.getElementById('forest-official-frame');
+            keepScrollWhileLoading(frame);
+            frame.addEventListener('load', () => document.getElementById('forest-official-loading')?.remove(), { once:true });
+            fitForestOfficialTable();
+            frame.src = `${FOREST_OFFICIAL_URL}#searchSort`;
+        }
+        forestShownBase = forestLatestBase;
+        fitForestOfficialTable();
+    }
+
+    window.addEventListener('resize', fitForestOfficialTable);
+
+    // --- 산불위험지수: 국립산림과학원 산불위험예보정보 V2 (시군구 조회) ---
+    // 기존 읍면동 주소(forestPoint/forestPointListEmdSearch)는 더 이상 응답하지 않아(HTTP 400)
+    // 세종시 전체(시군구 코드 36110) 값을 조회합니다. 화면에는 자료의 기준 시각(analdate)을 함께 표시합니다.
     async function autoFetchForest() {
         const gridEl = document.getElementById('forest-grid');
         const statusEl = document.getElementById('forest-status-text');
         if (!gridEl || !statusEl) return;
 
-        const API_KEY = "3346a840ceb163dad5ce4127786ff5857a891948859e0749a7e4395ecb156ad0";
-        const API_BASE = 'https://apis.data.go.kr/1400377/forestPoint/forestPointListEmdSearch';
-        const CACHE_PATH = 'forestRiskCache/sejong';
-        const CACHE_MAX_AGE_MS = 3 * 60 * 60 * 1000; // 산불위험예보는 3시간 주기라 3시간 캐시
-        const FOREST_SEJONG_URL = 'https://forestfire.nifos.go.kr/mobile/jsp/fireGrade.jsp?cd=36&cdName=%EC%84%B8%EC%A2%85%ED%8A%B9%EB%B3%84%EC%9E%90%EC%B9%98%EC%8B%9C';
-        const filterLabel = getSectionFilterLabel('forest');
-
-        const forestAreas = [
-            { name:'조치원읍', office:'북부서', code:'36110250' },
-            { name:'연기면', office:'남부서', code:'36110310' },
-            { name:'연동면', office:'북부서', code:'36110320' },
-            { name:'부강면', office:'북부서', code:'36110330' },
-            { name:'금남면', office:'남부서', code:'36110340' },
-            { name:'장군면', office:'남부서', code:'36110350' },
-            { name:'연서면', office:'북부서', code:'36110360' },
-            { name:'전의면', office:'북부서', code:'36110370' },
-            { name:'전동면', office:'북부서', code:'36110380' },
-            { name:'소정면', office:'북부서', code:'36110390' },
-            { name:'반곡동', office:'남부서', code:'36110101' },
-            { name:'소담동', office:'남부서', code:'36110102' },
-            { name:'보람동', office:'남부서', code:'36110103' },
-            { name:'대평동', office:'남부서', code:'36110104' },
-            { name:'가람동', office:'남부서', code:'36110105' },
-            { name:'한솔동', office:'남부서', code:'36110106' },
-            { name:'나성동', office:'남부서', code:'36110107' },
-            { name:'새롬동', office:'남부서', code:'36110108' },
-            { name:'다정동', office:'남부서', code:'36110109' },
-            { name:'어진동', office:'남부서', code:'36110110' },
-            { name:'종촌동', office:'남부서', code:'36110111' },
-            { name:'고운동', office:'남부서', code:'36110112' },
-            { name:'아름동', office:'남부서', code:'36110113' },
-            { name:'도담동', office:'남부서', code:'36110114' },
-            { name:'산울동', office:'남부서', code:'36110115' },
-            { name:'해밀동', office:'남부서', code:'36110116' },
-            { name:'집현동', office:'남부서', code:'36110117' }
-        ];
-
-        const parseNum = (v) => {
-            if (v === null || v === undefined || v === '') return null;
-            const n = parseFloat(String(v).replace(/,/g, '').replace(/[−–—]/g, '-'));
-            return isNaN(n) ? null : n;
-        };
+        const API_URL = 'https://apis.data.go.kr/1400377/forestPointV2/forestPointListSigunguSearchV2';
+        const SEJONG_CODE = '36110';
+        const CACHE_KEY = 'forestRiskCache/sejongV2';
+        const CACHE_FRESH_MS = 30 * 60 * 1000;      // 30분 이내 수신값은 다시 조회하지 않음
+        const CACHE_USABLE_MS = 6 * 60 * 60 * 1000; // 조회 실패 시 마지막값을 보여줄 최대 시간
 
         const escapeHtml = (v) => String(v ?? '').replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
 
-        const fmtTime = (ms) => {
-            if (!ms) return '수신이력 없음';
-            const d = new Date(ms);
-            const hh = String(d.getHours()).padStart(2, '0');
-            const mm = String(d.getMinutes()).padStart(2, '0');
-            return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
+        const parseNum = (v) => {
+            if (v === null || v === undefined || String(v).trim() === '') return null;
+            const n = Number(String(v).replace(/,/g, ''));
+            return Number.isFinite(n) ? n : null;
         };
 
         const getLevel = (val) => {
-            if (val === null || val === undefined || val === '') {
-                return { text:'미제공', color:'var(--sub)', value:'-' };
-            }
-            const num = Number(val);
-            if (isNaN(num)) return { text:'미제공', color:'var(--sub)', value:'-' };
-            const displayVal = Math.round(num);
-            if (displayVal >= 86) return { text:'매우높음', color:'#FF3B30', value:displayVal };
-            if (displayVal >= 66) return { text:'높음', color:'var(--red)', value:displayVal };
-            if (displayVal >= 51) return { text:'다소높음', color:'var(--orange)', value:displayVal };
-            return { text:'낮음', color:'var(--forest)', value:displayVal };
+            if (val === null || val === undefined) return { text:'미제공', color:'var(--sub)', value:'-' };
+            const n = Math.round(val);
+            if (n >= 86) return { text:'매우높음', color:'#FF3B30', value:n };
+            if (n >= 66) return { text:'높음', color:'var(--red)', value:n };
+            if (n >= 51) return { text:'다소높음', color:'var(--orange)', value:n };
+            return { text:'낮음', color:'var(--forest)', value:n };
         };
 
-        const normalizeItems = (data) => {
-            let items = data?.response?.body?.items?.item || data?.body?.items?.item || data?.items?.item || data?.item || [];
-            if (!items) return [];
+        // "2026-12-28 12" → "12/28 12시"
+        const fmtBase = (value) => {
+            const m = String(value || '').match(/^\d{4}-(\d{2})-(\d{2})\s+(\d{1,2})/);
+            return m ? `${Number(m[1])}/${Number(m[2])} ${Number(m[3])}시` : '-';
+        };
+
+        const fmtClock = (ms) => {
+            if (!ms) return '-';
+            const d = new Date(ms);
+            return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        };
+
+        const loadCache = () => {
+            try {
+                const cache = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+                if (cache && cache.savedAt && cache.row && cache.row.mean !== null) return cache;
+            } catch (e) {}
+            return null;
+        };
+
+        const saveCache = (cache) => {
+            try {
+                localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+                localStorage.removeItem('forestRiskCache/sejong'); // 예전 '미제공' 저장분 정리
+            } catch (e) {}
+        };
+
+        const parseResponse = (text) => {
+            const data = JSON.parse(String(text || '').trim());
+            const header = data?.response?.header || {};
+            const code = String(header.resultCode ?? '');
+            if (code !== '00' && code !== '0') throw new Error(header.resultMsg || `API 오류 ${code || '응답 확인 필요'}`);
+            let items = data?.response?.body?.items?.item || [];
             if (!Array.isArray(items)) items = [items];
-            return items.filter(Boolean);
-        };
-
-        const makeProxyUrls = (url) => [
-            url,
-            `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
-            `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-            `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
-            `https://corsproxy.io/?${encodeURIComponent(url)}`
-        ];
-
-        const fetchTextWithTimeout = async (url, timeoutMs = 6500) => {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), timeoutMs);
-            try {
-                const res = await fetch(url, { cache:'no-store', signal: controller.signal });
-                let text = await res.text();
-                if (url.includes('api.allorigins.win/get')) {
-                    try {
-                        const wrapped = JSON.parse(text);
-                        text = wrapped.contents || text;
-                    } catch(e) {}
-                }
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                if (!text || text.trim().length < 2) throw new Error('응답 없음');
-                return text;
-            } finally {
-                clearTimeout(timer);
-            }
-        };
-
-        const buildApiUrl = (areaCodes) => {
-            const params = new URLSearchParams();
-            params.set('serviceKey', API_KEY);
-            params.set('pageNo', '1');
-            params.set('numOfRows', '100');
-            params.set('localAreas', Array.isArray(areaCodes) ? areaCodes.join(',') : String(areaCodes));
-            params.set('excludeForecast', '1'); // 현재값 기준, 72시간 예측값 제외
-            params.set('_type', 'json');
-            params.set('_', String(Date.now()));
-            return `${API_BASE}?${params.toString()}`;
-        };
-
-        const parseForestApiText = (text) => {
-            const raw = String(text || '').trim();
-            if (!raw) throw new Error('응답 없음');
-            if (raw.startsWith('<')) {
-                const xml = new DOMParser().parseFromString(raw, 'text/xml');
-                const msg = xml.querySelector('returnAuthMsg, errMsg, resultMsg, cmmMsgHeader > returnReasonCode')?.textContent || 'XML 오류 응답';
-                throw new Error(msg);
-            }
-            let data;
-            try { data = JSON.parse(raw); }
-            catch(e) { throw new Error('JSON 파싱 실패'); }
-
-            const header = data?.response?.header || data?.header;
-            const resultCode = String(header?.resultCode ?? header?.returnReasonCode ?? '').trim();
-            const resultMsg = header?.resultMsg || header?.returnAuthMsg || header?.errMsg || '';
-            if (resultCode && !['00', '0', 'NORMAL_SERVICE'].includes(resultCode)) {
-                throw new Error(resultMsg || `API 오류 ${resultCode}`);
-            }
-            return normalizeItems(data);
-        };
-
-        const itemToRow = (area, item, statusText = '현재값') => {
-            if (!item) {
-                return { name:area.name, office:area.office, code:area.code, max:null, mean:null, min:null, std:null, status:'미제공' };
-            }
-            const max = parseNum(item.maxi);
-            const mean = parseNum(item.meanavg ?? item.mean ?? item.avg);
-            const min = parseNum(item.mini ?? item.min);
-            const std = parseNum(item.std ?? item.stdev);
-            if (max === null && mean === null) {
-                return { name:area.name, office:area.office, code:area.code, max:null, mean:null, min:null, std:null, status:'미제공' };
-            }
-            return {
-                name: area.name,
-                office: area.office,
-                code: area.code,
-                max,
-                mean: mean !== null ? mean : max,
-                min,
-                std,
-                status: statusText,
-                raw: item
+            const item = items.find(v => String(v?.sigucode ?? v?.regioncode ?? '') === SEJONG_CODE);
+            const row = item && {
+                base: String(item.analdate || ''),
+                mean: parseNum(item.meanavg),
+                max: parseNum(item.maxi),
+                min: parseNum(item.mini),
+                ratio: [item.d1, item.d2, item.d3, item.d4].map(parseNum)
             };
+            if (!row || row.mean === null) throw new Error('세종시 산불위험지수 값 없음');
+            return row;
         };
 
-        const matchItemForArea = (items, area) => {
-            const candidates = items.filter(item => {
-                const max = parseNum(item?.maxi);
-                const mean = parseNum(item?.meanavg ?? item?.mean ?? item?.avg);
-                if (max === null && mean === null) return false;
-                const emd = String(item.emd || item.emdNm || item.localAreaNm || item.addr || '');
-                const code = String(item.localArea || item.localAreaCode || item.emdCd || item.code || '');
-                if (code && code.includes(area.code)) return true;
-                if (emd && emd.includes(area.name)) return true;
-                return false;
+        const fetchRow = async () => {
+            const params = new URLSearchParams({
+                ServiceKey: KMA_SHORT_SERVICE_KEY,
+                pageNo: '1',
+                numOfRows: '10',
+                _type: 'json',
+                localAreas: SEJONG_CODE,
+                excludeForecast: '1' // 현재값만 조회 (72시간 예측값 제외)
             });
-            return candidates.find(item => parseNum(item?.maxi) !== null || parseNum(item?.meanavg ?? item?.mean ?? item?.avg) !== null) || null;
-        };
-
-        const fetchApiItems = async (apiUrl, timeoutMs = 6500) => {
-            let lastError = null;
-            for (const url of makeProxyUrls(apiUrl)) {
-                try {
-                    const text = await fetchTextWithTimeout(url, timeoutMs);
-                    return parseForestApiText(text);
-                } catch(e) {
-                    lastError = e;
-                }
-            }
-            throw lastError || new Error('산불 API 수신 실패');
-        };
-
-        const fetchDetailRowsFast = async () => {
-            // 1차: 세종 전체 코드를 한 번에 조회합니다. 성공하면 27번 호출보다 훨씬 빠릅니다.
-            try {
-                const items = await fetchApiItems(buildApiUrl(forestAreas.map(a => a.code)), 8000);
-                const rows = forestAreas.map(area => itemToRow(area, matchItemForArea(items, area), '현재값'));
-                if (rows.some(r => r.max !== null || r.mean !== null)) return rows;
-            } catch(e) {
-                console.warn('산불 전체 묶음 조회 실패, 개별 조회로 보조:', e);
-            }
-
-            // 2차: 묶음 조회가 실패한 경우에만 개별 조회합니다. 이 작업은 3시간 캐시 갱신 때만 실행됩니다.
-            const fetchOneArea = async (area) => {
-                try {
-                    const items = await fetchApiItems(buildApiUrl(area.code), 5000);
-                    return itemToRow(area, matchItemForArea(items, area) || items[0], '현재값');
-                } catch(e) {
-                    return { name:area.name, office:area.office, code:area.code, max:null, mean:null, min:null, std:null, status:'미제공', error:e.message };
-                }
-            };
-            return await mapLimit(forestAreas, 8, fetchOneArea);
-        };
-
-        const parseRepresentativeValue = (text) => {
-            const raw = String(text || '').replace(/\u00a0/g, ' ');
-            let doc = null;
-            try { doc = new DOMParser().parseFromString(raw, 'text/html'); } catch(e) {}
-
-            const validNums = (txt) => {
-                const nums = String(txt || '').match(/\d{1,3}(?:\.\d+)?/g) || [];
-                return nums.map(Number).filter(n => !isNaN(n) && n >= 0 && n <= 100);
-            };
-
-            if (doc) {
-                const rows = Array.from(doc.querySelectorAll('tr, li, div, p, span')).filter(el => /세종|Sejong|산불위험/.test(el.textContent || ''));
-                for (const el of rows) {
-                    const nums = validNums(el.textContent);
-                    if (nums.length) return { value: nums[nums.length - 1], text: el.textContent.replace(/\s+/g, ' ').trim() };
-                    const grade = String(el.textContent || '').match(/(매우높음|다소높음|높음|낮음)/);
-                    if (grade) return { value:null, levelText: grade[1], text: el.textContent.replace(/\s+/g, ' ').trim() };
-                }
-            }
-
-            const plain = raw.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-            const patterns = [
-                /세종특별자치시[^0-9]{0,80}(\d{1,3}(?:\.\d+)?)/,
-                /세종[^0-9]{0,80}(\d{1,3}(?:\.\d+)?)/,
-                /산불위험(?:지수)?[^0-9]{0,80}(\d{1,3}(?:\.\d+)?)/
+            const url = `${API_URL}?${params.toString()}`;
+            // 이 주소는 직접 호출이 됩니다. 중계 경로는 직접 호출이 막힌 환경에서만 사용합니다.
+            const urls = [
+                url,
+                `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
+                `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`
             ];
-            for (const p of patterns) {
-                const m = plain.match(p);
-                if (m) {
-                    const n = Number(m[1]);
-                    if (!isNaN(n) && n >= 0 && n <= 100) return { value:n, text:m[0] };
-                }
-            }
-            const grade = plain.match(/(매우높음|다소높음|높음|낮음)/);
-            if (grade) return { value:null, levelText: grade[1], text: grade[0] };
-            return null;
-        };
-
-        const fetchOfficialRepresentative = async () => {
             let lastError = null;
-            for (const url of makeProxyUrls(FOREST_SEJONG_URL)) {
+            for (const candidate of urls) {
                 try {
-                    const text = await fetchTextWithTimeout(url, 6000);
-                    const parsed = parseRepresentativeValue(text);
-                    if (parsed) {
-                        return {
-                            value: parseNum(parsed.value),
-                            levelText: parsed.levelText || null,
-                            source: '국가산불위험예보시스템',
-                            rawText: String(parsed.text || '').slice(0, 160)
-                        };
-                    }
-                } catch(e) {
+                    return parseResponse(await fetchTextWithTimeout(candidate, 6500));
+                } catch (e) {
                     lastError = e;
                 }
             }
-            throw lastError || new Error('대표값 파싱 실패');
+            throw lastError || new Error('산불위험지수 수신 실패');
         };
 
-        const makeFallbackRows = () => forestAreas.map(area => ({
-            name: area.name,
-            office: area.office,
-            code: area.code,
-            max: null,
-            mean: null,
-            min: null,
-            std: null,
-            status: '미제공'
-        }));
+        const summaryCard = (label, value, sub, color) => `
+                    <div class="forest-summary-card">
+                        <div style="font-size:10px; color:var(--sub); font-weight:800; margin-bottom:4px;">${label}</div>
+                        <div style="font-size:17px; font-weight:900; color:${color}; line-height:1.15;">${value}</div>
+                        <div style="font-size:10px; color:${color}; margin-top:2px; font-weight:700;">${sub}</div>
+                    </div>`;
 
-        const saveCache = async (cache) => {
-            // 산불위험지수는 각 기기가 원본 API에서 실시간 수신하므로 Firebase 공용 캐시 저장은 하지 않습니다.
-            try { localStorage.setItem(CACHE_PATH, JSON.stringify(cache)); } catch(e) {}
-        };
-
-        const loadCache = async () => {
-            try {
-                const val = JSON.parse(localStorage.getItem(CACHE_PATH) || 'null');
-                if (val && Array.isArray(val.rows)) return val;
-            } catch(e) {}
-            return null;
-        };
-
-        const renderForest = (cache, stateText = '') => {
-            const rowsAll = Array.isArray(cache?.rows) ? cache.rows : makeFallbackRows();
-            const rows = filterRowsByOffice(rowsAll, 'forest');
-            const representative = cache?.representative || null;
-            const updatedAt = cache?.updatedAt || cache?.fetchedAt || null;
-            const ageMs = updatedAt ? Date.now() - Number(updatedAt) : null;
-            const isStale = ageMs === null || ageMs > CACHE_MAX_AGE_MS;
-
-            let html = '';
-            let totalMean = 0;
-            let countMean = 0;
-            let maxVal = -1;
-            let maxName = '';
-            let missingCount = 0;
-
-            rows.forEach(row => {
-                const level = getLevel(row.max);
-                const meanCandidate = row.mean !== null && row.mean !== undefined && !isNaN(row.mean) ? Number(row.mean)
-                    : (row.max !== null && row.max !== undefined && !isNaN(row.max) ? Number(row.max) : null);
-
-                if (row.status === '미제공' || row.max === null || row.max === undefined || isNaN(row.max)) missingCount++;
-                if (meanCandidate !== null) {
-                    totalMean += meanCandidate;
-                    countMean++;
-                }
-                if (row.max !== null && row.max !== undefined && !isNaN(row.max) && Number(row.max) > maxVal) {
-                    maxVal = Number(row.max);
-                    maxName = row.name;
-                }
-
-                const detailText = row.status === '미제공'
-                    ? 'API 미제공'
-                    : `평균 ${Math.round(meanCandidate ?? row.max)}${row.min !== null && row.min !== undefined ? ` · 최저 ${Math.round(row.min)}` : ''}`;
-
-                html += `<div class="rain-cell">
-                    <div class="rain-loc">${escapeHtml(row.name)}</div>
-                    <div style="font-size:9px; color:var(--sub); margin-bottom:4px;">${escapeHtml(row.office)}</div>
-                    <div class="rain-val" style="color:${level.color};">${level.value}</div>
-                    <div style="font-size:10px; color:${level.color}; margin-top:4px; font-weight:700;">${level.text}</div>
+        const gridCard = (label, value, sub, color) => `<div class="rain-cell">
+                    <div class="rain-loc">${label}</div>
+                    <div class="rain-val" style="color:${color};">${value}</div>
+                    <div style="font-size:10px; color:var(--sub); margin-top:4px;">${sub}</div>
                 </div>`;
-            });
 
-            if (!rows.length) {
-                html = `<div style="grid-column:1/-1; text-align:center; padding:12px; color:var(--sub); font-size:12px;">${filterLabel} 관할 산불위험지수 자료 없음</div>`;
-            }
+        const renderForest = (cache, note = '') => {
+            const row = cache?.row || null;
+            const mean = getLevel(row ? row.mean : null);
+            const max = getLevel(row ? row.max : null);
+            const min = getLevel(row ? row.min : null);
 
-            const srcStatus = representative?.value !== null && representative?.value !== undefined
-                ? `세종 대표 ${Math.round(representative.value)}`
-                : (representative?.levelText ? `세종 대표 ${representative.levelText}` : '세종 대표값 보조조회');
+            const regions = usableForestRegions();
+            const regionRows = regions ? filterRowsByOffice(regions.rows, 'forest') : [];
+            const topRow = regionRows.reduce((top, item) => !top || item.mean > top.mean ? item : top, null);
+            const top = getLevel(topRow ? topRow.mean : null);
+            renderWeatherFilterButtons('forest');
 
-            html += `<div class="rain-cell" style="background:var(--card); border:1px solid var(--line);">
-                <div class="rain-loc" style="color:var(--text);">출처</div>
-                <div class="rain-val" style="font-size:11px; color:var(--sub);">산림청</div>
-                <div style="font-size:10px; color:var(--green); margin-top:4px;">${escapeHtml(srcStatus)}</div>
-                <div style="font-size:9px; color:var(--sub); margin-top:2px;">캐시 ${fmtTime(updatedAt)}</div>
-            </div>`;
-
-            gridEl.innerHTML = html;
-
-            const avg = countMean > 0 ? Math.round(totalMean / countMean) : null;
-            const avgLevel = avg !== null ? getLevel(avg) : { text:'미제공', color:'var(--orange)', value:'-' };
-            const maxLevel = maxVal >= 0 ? getLevel(maxVal) : { text:'미제공', color:'var(--orange)', value:'-' };
-            const avgTitle = filterLabel === '전체' ? '전체평균' : `${filterLabel} 평균`;
-            const avgValue = avg !== null ? `${avg}` : '-';
-            const maxValue = maxVal >= 0 ? `${escapeHtml(maxName)} ${Math.round(maxVal)}` : '미제공';
-            const missingValue = `${missingCount}개`;
-            const updateValue = updatedAt ? fmtTime(updatedAt) : '미제공';
-            const staleText = isStale ? '갱신필요' : '정상';
-            const state = stateText ? ` · ${escapeHtml(stateText)}` : '';
-
+            // 위험등급은 산림청 공식 화면과 같이 '평균' 기준으로 판정합니다.
             statusEl.innerHTML = `
                 <div class="forest-summary-grid">
-                    <div class="forest-summary-card">
-                        <div style="font-size:10px; color:var(--sub); font-weight:800; margin-bottom:4px;">${escapeHtml(avgTitle)}</div>
-                        <div style="font-size:17px; font-weight:900; color:${avgLevel.color}; line-height:1.15;">${avgValue}</div>
-                        <div style="font-size:10px; color:${avgLevel.color}; margin-top:2px; font-weight:700;">${avgLevel.text}</div>
-                    </div>
-                    <div class="forest-summary-card">
-                        <div style="font-size:10px; color:var(--sub); font-weight:800; margin-bottom:4px;">최고 지역</div>
-                        <div style="font-size:13px; font-weight:900; color:${maxLevel.color}; line-height:1.25; word-break:keep-all;">${maxValue}</div>
-                        <div style="font-size:10px; color:${maxLevel.color}; margin-top:2px; font-weight:700;">${maxLevel.text}</div>
-                    </div>
-                    <div class="forest-summary-card">
-                        <div style="font-size:10px; color:var(--sub); font-weight:800; margin-bottom:4px;">미제공</div>
-                        <div style="font-size:17px; font-weight:900; color:${missingCount > 0 ? 'var(--orange)' : 'var(--forest)'}; line-height:1.15;">${missingValue}</div>
-                        <div style="font-size:10px; color:var(--sub); margin-top:2px; font-weight:700;">API 기준</div>
-                    </div>
+                    ${summaryCard('세종시 평균', mean.value, mean.text, mean.color)}
+                    ${topRow
+                        ? summaryCard('최고 지역', `<span style="font-size:13px; word-break:keep-all;">${escapeHtml(topRow.name)} ${top.value}</span>`, top.text, top.color) + summaryCard('세종시 최고', max.value, max.text, max.color)
+                        : summaryCard('세종시 최고', max.value, max.text, max.color) + summaryCard('세종시 최저', min.value, min.text, min.color)}
                     <a href="https://forestfire.nifos.go.kr" target="_blank" class="forest-summary-card forest-link-card">
                         <div style="font-size:10px; color:var(--sub); font-weight:800; margin-bottom:4px;">외부 확인</div>
                         <div style="font-size:13px; font-weight:900; color:var(--forest); line-height:1.25; word-break:keep-all;">산림청 보기</div>
                         <div style="font-size:10px; color:var(--forest); margin-top:2px; font-weight:700;">새 창</div>
                     </a>
                 </div>`;
-        };
 
-        const refreshForestCache = async (oldCache = null) => {
-            if (forestRefreshInProgress) return;
-            forestRefreshInProgress = true;
-            try {
-                const repPromise = fetchOfficialRepresentative().catch(e => {
-                    console.warn('세종 대표 산불위험값 수신 실패:', e);
-                    return oldCache?.representative || null;
-                });
-                const rowsPromise = fetchDetailRowsFast().catch(e => {
-                    console.warn('세종 산불 상세 캐시 갱신 실패:', e);
-                    return oldCache?.rows || makeFallbackRows();
-                });
-                const [representative, rows] = await Promise.all([repPromise, rowsPromise]);
-                const cache = {
-                    updatedAt: Date.now(),
-                    representative,
-                    rows: Array.isArray(rows) && rows.length ? rows : makeFallbackRows()
-                };
-                await saveCache(cache);
-                renderForest(cache, '갱신완료');
-            } catch(e) {
-                console.error('산불위험지수 캐시 갱신 처리 실패:', e);
-                if (oldCache) renderForest(oldCache, '마지막값 유지');
-                else renderForest({ updatedAt:null, representative:null, rows: makeFallbackRows() }, '조회실패');
-            } finally {
-                forestRefreshInProgress = false;
-            }
-        };
+            const sourceCard = (title, line) => `<div class="rain-cell" style="grid-column:1/-1; background:var(--card); border:1px solid var(--line);">
+                <div style="font-size:11px; color:var(--sub); font-weight:700; word-break:keep-all;">${title}</div>
+                <div style="font-size:10px; color:var(--green); margin-top:4px;">${line}</div>
+                ${note ? `<div style="font-size:10px; color:var(--orange); margin-top:3px;">${escapeHtml(note)}</div>` : ''}
+            </div>`;
 
-        try {
-            const cache = await loadCache();
-            if (cache) {
-                renderForest(cache);
-                const ageMs = Date.now() - Number(cache.updatedAt || cache.fetchedAt || 0);
-                if (ageMs > CACHE_MAX_AGE_MS && !forestRefreshInProgress) {
-                    statusEl.innerHTML += `<div style="font-size:10px; color:var(--blue); margin-top:2px;"><i class="fas fa-rotate-right fa-spin"></i> 3시간 경과, 새 값 갱신 중...</div>`;
-                    refreshForestCache(cache);
-                }
+            if (regionRows.length) {
+                const missing = FOREST_REGION_ORDER.filter(name => !regions.rows.some(item => item.name === name));
+                gridEl.innerHTML = regionRows.map(item => {
+                    const level = getLevel(item.mean);
+                    return `<div class="rain-cell">
+                    <div class="rain-loc">${escapeHtml(item.name)}</div>
+                    <div style="font-size:9px; color:var(--sub); margin-bottom:4px;">${escapeHtml(item.office)}</div>
+                    <div class="rain-val" style="color:${level.color};">${level.value}</div>
+                    <div style="font-size:10px; color:${level.color}; margin-top:4px; font-weight:700;">${level.text}</div>
+                    <div style="font-size:9px; color:var(--sub); margin-top:2px;">최고 ${Math.round(item.max)}</div>
+                </div>`;
+                }).join('') + sourceCard(
+                    `출처: 산림청 국가산불위험예보시스템 · 읍면동 평균값${missing.length ? `<br><span style="font-size:10px; font-weight:500;">산림청 자료에 값이 없는 곳: ${missing.join('·')}</span>` : ''}`,
+                    `${escapeHtml(fmtBase(regions.base))} 기준 · 매시간 자동수집`);
+                syncForestOfficialTable();
                 return;
             }
 
-            const emptyCache = { updatedAt:null, representative:null, rows: makeFallbackRows() };
-            renderForest(emptyCache, '첫 조회중');
-            refreshForestCache(null);
-        } catch(e) {
-            console.error('산불위험지수 처리 실패:', e);
-            const emptyCache = { updatedAt:null, representative:null, rows: makeFallbackRows() };
-            renderForest(emptyCache, '확인필요');
+            const grades = [['낮음', 'var(--forest)'], ['다소높음', 'var(--orange)'], ['높음', 'var(--red)'], ['매우높음', '#FF3B30']];
+            const ratio = row?.ratio || [];
+            gridEl.innerHTML = grades.map(([name, color], i) => {
+                const value = ratio[i];
+                const has = value !== null && value !== undefined;
+                return gridCard(name, has ? `${Math.round(value)}<small>%</small>` : '-', '면적 비율', has && value > 0 ? color : 'var(--sub)');
+            }).join('') + sourceCard(
+                '출처: 국립산림과학원 산불위험예보정보 · 세종시 전체 · 매시간 새 값',
+                row ? `${escapeHtml(fmtBase(row.base))} 기준 · 수신 ${fmtClock(cache.savedAt)} · 30분 간격 확인` : '수신된 값 없음');
+            syncForestOfficialTable(row?.base || '');
+        };
+
+        const cache = loadCache();
+        const age = cache ? Date.now() - Number(cache.savedAt) : Infinity;
+        const usable = age >= 0 && age < CACHE_USABLE_MS ? cache : null;
+        if (usable) renderForest(usable);
+        // 읍면동 값은 별도로 확인해, 새 값이 있으면 다시 그립니다.
+        refreshForestRegions().then(changed => {
+            if (changed) renderForest(loadCache());
+        });
+        if (usable && age < CACHE_FRESH_MS) return;
+        if (forestRefreshInProgress) return;
+
+        forestRefreshInProgress = true;
+        if (!usable) renderForest(null, '조회 중...');
+        try {
+            const next = { savedAt: Date.now(), row: await fetchRow() };
+            saveCache(next);
+            renderForest(next);
+        } catch (e) {
+            // 실패 결과는 저장하지 않으므로 다음 확인 때(10분 이내) 바로 다시 시도합니다.
+            console.warn('산불위험지수 수신 실패:', e);
+            renderForest(usable, usable ? '새 값 수신 실패 · 마지막값 표시 중' : '수신 실패 · 10분 안에 자동 재시도');
+        } finally {
+            forestRefreshInProgress = false;
         }
     }
-
-
-
 
 
     // --- 관리자 수동 기상특보 관리 ---
@@ -8035,7 +7929,7 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         const STATUS_API_URL = "https://apis.data.go.kr/1360000/WthrWrnInfoService/getPwnStatus";
         const STATION_ID = "133";
         const LOOKBACK_DAYS = 6; // API 조회 가능 범위: 오늘 기준 최대 6일
-        const WARNING_SOURCE = "(?:태풍|호우|대설|강풍|풍랑|한파|폭염|건조|황사|폭풍해일|지진해일|안개|열대야)\\s*(?:주의보|경보)";
+        const WARNING_SOURCE = "(?:태풍|호우|대설|강풍|풍랑|한파|폭염|건조|황사|폭풍해일|지진해일|안개|열대야)\\s*(?:주의보|중대\\s*경보|경보)";
         const WARNING_RE = new RegExp(`(${WARNING_SOURCE})`);
 
         const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -8175,12 +8069,13 @@ ${e?.message || '잠시 후 다시 시도하세요.'}`);
         // 구역별로 가장 최근 단계 1개만 표시하기 위한 기준값입니다.
         function warningBaseName(name) {
             const compact = String(name || '').replace(/\s+/g, '');
-            const match = compact.match(/^(태풍|호우|대설|강풍|풍랑|한파|폭염|건조|황사|폭풍해일|지진해일|안개|열대야)(?:주의보|경보)$/);
+            const match = compact.match(/^(태풍|호우|대설|강풍|풍랑|한파|폭염|건조|황사|폭풍해일|지진해일|안개|열대야)(?:주의보|중대경보|경보)$/);
             return match ? match[1] : compact;
         }
 
         function warningLevel(name) {
             const compact = String(name || '').replace(/\s+/g, '');
+            if (/중대경보$/.test(compact)) return 3; // '26.6월 신설된 최상위 단계(폭염중대경보)
             if (/경보$/.test(compact)) return 2;
             if (/주의보$/.test(compact)) return 1;
             return 0;
@@ -9637,13 +9532,33 @@ ${error?.message || '네트워크를 확인하세요.'}`));
         playCctvPageInModal(SEJONG_TRAFFIC_CCTV_URL, '세종시 교통정보시스템 CCTV', 'SEJONG_BIS');
     }
 
+    // 홍수정보 CCTV 주소의 ymdhm(조회 시각)을 여는 시점의 현재 시각으로 바꿉니다.
+    // 자료가 10분 단위로 올라오므로 직전 10분 자료 시각을 사용합니다. (예: 13:47 → 13:30)
+    // Firebase에 저장된 예전 주소에도 똑같이 적용됩니다.
+    function currentFloodYmdhm() {
+        const t = new Date(Date.now() + 9 * 60 * 60 * 1000 - 10 * 60 * 1000); // KST, 10분 전
+        t.setUTCMinutes(Math.floor(t.getUTCMinutes() / 10) * 10, 0, 0);
+        return t.toISOString().slice(0, 16).replace(/[-T:]/g, '');
+    }
+
+    function refreshFloodCctvUrl(url = '') {
+        const value = String(url || '');
+        if (!/cctvView\.do/i.test(value)) return value;
+        if (/([?&]ymdhm=)\d*/i.test(value)) return value.replace(/([?&]ymdhm=)\d*/i, `$1${currentFloodYmdhm()}`);
+        return `${value}${value.includes('?') ? '&' : '?'}ymdhm=${currentFloodYmdhm()}`;
+    }
+
     function openCctvUrl(url, title = 'CCTV 재생', source = '', format = '') {
         if (!url) {
             alert('관리자 모드에서 CCTV 링크 또는 cctvid를 추가하세요.');
             return;
         }
         if (source === 'FLOOD_CCTV') {
-            playCctvPageInModal(url, title || '홍수정보 CCTV', 'FLOOD_CCTV');
+            // 하단 버튼을 누르면 그 시점의 최신 시각으로 다시 엽니다.
+            window.__itsCctvRetry = () => openCctvUrl(url, title, source, format);
+            const floodRetryButton = document.getElementById('cctv-retry-button');
+            if (floodRetryButton) floodRetryButton.textContent = '최신 화면 다시 열기';
+            playCctvPageInModal(refreshFloodCctvUrl(url), title || '홍수정보 CCTV', 'FLOOD_CCTV');
             return;
         }
         if (source === 'SEJONG_BIS' || source === 'DISASTER_CCTV') {
